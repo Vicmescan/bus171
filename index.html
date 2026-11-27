@@ -1,0 +1,173 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#111">
+<title>Bus 171</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-192.png">
+<style>
+:root{--bg:#111;--card:#1c1c1e;--ink:#f2f2f2;--mute:#9a9a9f;--line:#a5027d;--ok:#4cd27a;--late:#ff7a6b;--yel:#f0d722}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.4 system-ui,-apple-system,Roboto,sans-serif;padding:16px 16px 40px;max-width:560px;margin-inline:auto}
+h1{font-size:22px;margin:4px 0 14px;display:flex;align-items:center;gap:10px}
+.badge{background:var(--line);color:#fff;border-radius:8px;padding:2px 10px;font-weight:700}
+.tabs{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:12px}
+.tabs button,.when button{min-height:44px;border:0;border-radius:12px;background:var(--card);color:var(--ink);font:inherit;font-weight:600;padding:8px}
+.tabs button.on{background:var(--line);color:#fff}
+.tabs small{display:block;font-weight:400;font-size:13px;opacity:.85}
+.when{display:flex;gap:8px;align-items:center;margin-bottom:14px}
+.when input{flex:1;min-height:44px;border-radius:12px;border:1px solid #333;background:var(--card);color:var(--ink);font:inherit;padding:0 10px;color-scheme:dark}
+.when button.on{background:var(--yel);color:#111}
+.status{color:var(--mute);font-size:13px;margin:0 0 8px;display:flex;justify-content:space-between}
+ul{list-style:none;margin:0;padding:0;display:grid;gap:8px}
+li{background:var(--card);border-radius:14px;padding:12px 14px;display:grid;grid-template-columns:auto 1fr auto;gap:12px;align-items:center}
+.t{font-size:28px;font-weight:700;font-variant-numeric:tabular-nums}
+.d{font-size:14px;color:var(--mute)}
+.d b{color:var(--ink);font-weight:600}
+.late{color:var(--late)}.ontime{color:var(--ok)}
+.in{text-align:right;font-size:20px;font-weight:700;white-space:nowrap}
+.in small{display:block;font-size:12px;font-weight:400;color:var(--mute)}
+.x{opacity:.5}.x .t{text-decoration:line-through}
+.alert{background:#3b3315;border:1px solid #8a7420;border-radius:12px;padding:10px 12px;font-size:14px;margin-top:14px}
+.alert summary{cursor:pointer;color:var(--yel);font-weight:600}
+.err{color:var(--late)}
+</style>
+</head>
+<body>
+<h1><span class="badge">171</span> Mis salidas</h1>
+
+<div class="tabs" id="tabs"></div>
+
+<div class="when">
+  <button id="now" class="on">Ahora</button>
+  <input id="dt" type="datetime-local" aria-label="Hora concreta">
+</div>
+
+<p class="status"><span id="info">Cargando…</span><span id="upd"></span></p>
+<ul id="list"></ul>
+<div id="alerts"></div>
+
+<script>
+{
+// Paradas (IDs VBB/BVG)
+const STOPS = {
+  busch: {id:'900080403', name:'Buschkrugallee/Parchimer Allee'},
+  pflug: {id:'900075153', name:'Pflügerstr.'}
+};
+const ROUTES = [
+  {key:'ida',    label:'Ida',    from:STOPS.busch, to:STOPS.pflug, walk:6},
+  {key:'vuelta', label:'Vuelta', from:STOPS.pflug, to:STOPS.busch, walk:0}
+];
+const LINE = '171';
+const RIDE_MIN = 31;            // duración aprox. del trayecto en bus
+const HOSTS = ['https://v6.bvg.transport.rest','https://v6.vbb.transport.rest'];
+
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const hm = d => d.toLocaleTimeString('de-DE',{hour:'2-digit',minute:'2-digit'});
+const store = { get:k=>{try{return localStorage.getItem(k)}catch(e){return null}}, set:(k,v)=>{try{localStorage.setItem(k,v)}catch(e){}} };
+
+let route = ROUTES.find(r => r.key === store.get('route')) || ROUTES[0];
+let fixedTime = null;   // null = ahora
+let timer = null;
+
+function renderTabs(){
+  $('tabs').innerHTML = ROUTES.map(r =>
+    `<button data-k="${r.key}" class="${r.key===route.key?'on':''}">${r.label}<small>${esc(r.from.name)} → ${esc(r.to.name)}</small></button>`
+  ).join('');
+}
+
+async function getJSON(path){
+  let last;
+  for (const h of HOSTS){
+    try{
+      const res = await fetch(h + path, {headers:{accept:'application/json'}});
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      return await res.json();
+    }catch(e){ last = e; }
+  }
+  throw last;
+}
+
+async function load(){
+  const when = fixedTime ? fixedTime.toISOString() : new Date().toISOString();
+  $('info').textContent = `${route.from.name} → ${route.to.name}`;
+  const q = new URLSearchParams({direction:route.to.id, when, duration:'120', results:'10', remarks:'true'});
+  try{
+    const data = await getJSON(`/stops/${route.from.id}/departures?${q}`);
+    const deps = (data.departures || data).filter(d => d.line && d.line.name === LINE);
+    render(deps);
+    $('upd').textContent = 'act. ' + hm(new Date());
+  }catch(e){
+    $('list').innerHTML = `<li><span class="err">No se pudo cargar la API (${esc(e.message)}). Reintenta en un momento.</span></li>`;
+  }
+}
+
+function render(deps){
+  if (!deps.length){
+    $('list').innerHTML = '<li><span class="d">No hay salidas del 171 en las próximas 2 horas.</span></li>';
+    $('alerts').innerHTML = '';
+    return;
+  }
+  const now = Date.now();
+  $('list').innerHTML = deps.map(d => {
+    const planned = new Date(d.plannedWhen);
+    const real = d.when ? new Date(d.when) : planned;
+    const delay = Math.round((d.delay || 0) / 60);
+    const mins = Math.round((real - now) / 60000);
+    const arr = new Date(real.getTime() + (RIDE_MIN + route.walk) * 60000);
+    let state;
+    if (d.cancelled) state = '<span class="late">Cancelado</span>';
+    else if (d.delay == null) state = 'sin datos en vivo';
+    else if (delay > 0) state = `<span class="late">+${delay} min</span> · prog. ${hm(planned)}`;
+    else state = '<span class="ontime">en hora</span>';
+    const inTxt = d.cancelled ? '—' : (mins <= 0 ? 'ya' : mins < 60 ? `${mins}'` : hm(real));
+    return `<li class="${d.cancelled?'x':''}">
+      <span class="t">${hm(real)}</span>
+      <span class="d"><b>${esc(d.direction)}</b><br>${state}<br>≈ llegas ${hm(arr)}</span>
+      <span class="in">${inTxt}<small>${fixedTime?'':'falta'}</small></span>
+    </li>`;
+  }).join('');
+
+  // Avisos (paradas trasladadas, obras…), sin duplicados
+  const seen = new Map();
+  deps.forEach(d => (d.remarks||[]).forEach(r => {
+    if (r.type === 'warning' && (r.summary || r.text)) seen.set(r.summary || r.text, r.text || '');
+  }));
+  $('alerts').innerHTML = [...seen].map(([s,t]) =>
+    `<details class="alert"><summary>⚠ ${esc(s)}</summary><p>${esc(t)}</p></details>`).join('');
+}
+
+function schedule(){
+  clearInterval(timer);
+  if (!fixedTime) timer = setInterval(load, 30000);
+}
+
+$('tabs').addEventListener('click', e => {
+  const b = e.target.closest('button'); if (!b) return;
+  route = ROUTES.find(r => r.key === b.dataset.k);
+  store.set('route', route.key);
+  renderTabs(); load();
+});
+$('now').addEventListener('click', () => {
+  fixedTime = null; $('dt').value = ''; $('now').classList.add('on');
+  load(); schedule();
+});
+$('dt').addEventListener('change', () => {
+  if (!$('dt').value) return;
+  fixedTime = new Date($('dt').value);
+  $('now').classList.remove('on');
+  load(); schedule();
+});
+document.addEventListener('visibilitychange', () => { if (!document.hidden && !fixedTime) load(); });
+
+renderTabs(); load(); schedule();
+
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+}
+</script>
+</body>
+</html>
