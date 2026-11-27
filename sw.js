@@ -1,5 +1,5 @@
 // Cachea solo la app; los datos de la API siempre van a la red.
-const CACHE = 'bus171-v1';
+const CACHE = 'bus171-v2';
 const FILES = ['./', './index.html', './manifest.webmanifest', './icon-192.png', './icon-512.png'];
 
 self.addEventListener('install', e => {

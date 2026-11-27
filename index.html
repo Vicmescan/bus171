@@ -54,12 +54,12 @@ li{background:var(--card);border-radius:14px;padding:12px 14px;display:grid;grid
 {
 // Paradas (IDs VBB/BVG)
 const STOPS = {
-  busch: {id:'900080403', name:'Buschkrugallee/Parchimer Allee'},
+  busch: {id:'900080403', name:'Buschkrugallee'},
   pflug: {id:'900075153', name:'Pflügerstr.'}
 };
 const ROUTES = [
-  {key:'ida',    label:'Ida',    from:STOPS.busch, to:STOPS.pflug, walk:6},
-  {key:'vuelta', label:'Vuelta', from:STOPS.pflug, to:STOPS.busch, walk:0}
+  {key:'ida',    label:'Ida',    from:STOPS.busch, to:STOPS.pflug},
+  {key:'vuelta', label:'Vuelta', from:STOPS.pflug, to:STOPS.busch}
 ];
 const LINE = '171';
 const RIDE_MIN = 31;            // duración aprox. del trayecto en bus
@@ -94,11 +94,21 @@ async function getJSON(path){
 
 async function load(){
   const when = fixedTime ? fixedTime.toISOString() : new Date().toISOString();
-  $('info').textContent = `${route.from.name} → ${route.to.name}`;
+  $('info').textContent = `Salidas desde ${route.from.name}`;
   const q = new URLSearchParams({direction:route.to.id, when, duration:'120', results:'10', remarks:'true'});
+  const qa = new URLSearchParams({when, duration:'180', results:'30', remarks:'false'});
   try{
-    const data = await getJSON(`/stops/${route.from.id}/departures?${q}`);
+    const [data, arrData] = await Promise.all([
+      getJSON(`/stops/${route.from.id}/departures?${q}`),
+      getJSON(`/stops/${route.to.id}/arrivals?${qa}`).catch(() => null)
+    ]);
     const deps = (data.departures || data).filter(d => d.line && d.line.name === LINE);
+    // Hora real de llegada a la parada de destino, emparejando por tripId
+    const arrivals = new Map();
+    ((arrData && (arrData.arrivals || arrData)) || []).forEach(a => {
+      if (a.tripId) arrivals.set(a.tripId, a.when || a.plannedWhen);
+    });
+    deps.forEach(d => d.arrAt = arrivals.get(d.tripId) || null);
     render(deps);
     $('upd').textContent = 'act. ' + hm(new Date());
   }catch(e){
@@ -118,17 +128,23 @@ function render(deps){
     const real = d.when ? new Date(d.when) : planned;
     const delay = Math.round((d.delay || 0) / 60);
     const mins = Math.round((real - now) / 60000);
-    const arr = new Date(real.getTime() + (RIDE_MIN + route.walk) * 60000);
+    const arr = d.arrAt ? new Date(d.arrAt) : new Date(real.getTime() + RIDE_MIN * 60000);
+    const arrTxt = (d.arrAt ? '' : '≈ ') + hm(arr);
     let state;
     if (d.cancelled) state = '<span class="late">Cancelado</span>';
     else if (d.delay == null) state = 'sin datos en vivo';
     else if (delay > 0) state = `<span class="late">+${delay} min</span> · prog. ${hm(planned)}`;
     else state = '<span class="ontime">en hora</span>';
-    const inTxt = d.cancelled ? '—' : (mins <= 0 ? 'ya' : mins < 60 ? `${mins}'` : hm(real));
+    let inTxt = '', inSub = '';
+    if (!d.cancelled && !fixedTime){
+      if (mins <= 0) inTxt = 'ya';
+      else if (mins < 60){ inTxt = `${mins}'`; inSub = 'faltan'; }
+      else { inTxt = `${Math.floor(mins/60)} h ${mins%60}'`; inSub = 'faltan'; }
+    }
     return `<li class="${d.cancelled?'x':''}">
       <span class="t">${hm(real)}</span>
-      <span class="d"><b>${esc(d.direction)}</b><br>${state}<br>≈ llegas ${hm(arr)}</span>
-      <span class="in">${inTxt}<small>${fixedTime?'':'falta'}</small></span>
+      <span class="d">Sale de <b>${esc(route.from.name)}</b><br>${state}<br>Llega a <b>${esc(route.to.name)}</b> ${arrTxt}</span>
+      <span class="in">${inTxt}<small>${inSub}</small></span>
     </li>`;
   }).join('');
 
