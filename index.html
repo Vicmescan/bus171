@@ -34,6 +34,10 @@ li{background:var(--card);border-radius:14px;padding:12px 14px;display:grid;grid
 .alert{background:#3b3315;border:1px solid #8a7420;border-radius:12px;padding:10px 12px;font-size:14px;margin-top:14px}
 .alert summary{cursor:pointer;color:var(--yel);font-weight:600}
 .err{color:var(--late)}
+.alt{background:#13261b;border:1px solid #2f6b45;border-radius:14px;padding:12px 14px;margin-bottom:10px;font-size:14px}
+.alt h2{font-size:15px;margin:0 0 6px;color:var(--ok)}
+.alt ol{margin:0;padding-left:18px}.alt li{display:list-item;background:none;padding:2px 0}
+.why{font-size:13px;color:var(--late)}
 </style>
 </head>
 <body>
@@ -47,6 +51,7 @@ li{background:var(--card);border-radius:14px;padding:12px 14px;display:grid;grid
 </div>
 
 <p class="status"><span id="info">Cargando…</span><span id="upd"></span></p>
+<div id="alt"></div>
 <ul id="list"></ul>
 <div id="alerts"></div>
 
@@ -111,10 +116,41 @@ async function load(){
     });
     deps.forEach(d => d.arrAt = arrivals.get(d.tripId) || null);
     render(deps);
+    loadAlt(deps, when);
     $('upd').textContent = 'act. ' + hm(new Date());
   }catch(e){
     $('list').innerHTML = `<li><span class="err">No se pudo cargar la API (${esc(e.message)}). Reintenta en un momento.</span></li>`;
   }
+}
+
+// Motivo de la cancelación según los avisos de BVG
+function why(d){
+  const st = (d.remarks||[]).filter(r => r.type === 'status' && r.text).map(r => r.text);
+  return st.find(t => /between|zwischen/i.test(t)) || st.find(t => /cancel|fällt|ausfall/i.test(t)) || '';
+}
+
+// Si los próximos buses no paran, buscar la mejor alternativa con la API de trayectos
+const clean = n => String(n||'').replace(/\s*\(Berlin\)$/,'');
+async function loadAlt(deps, when){
+  const box = $('alt');
+  const next = deps.slice(0,3);
+  if (!next.length || !next.every(d => d.cancelled)){ box.innerHTML = ''; return; }
+  box.innerHTML = '<div class="alt">Buscando alternativa…</div>';
+  try{
+    const q = new URLSearchParams({from:route.from.id, to:route.to.id, departure:when, results:'4', remarks:'false'});
+    const data = await getJSON(`/journeys?${q}`);
+    const ok = (data.journeys||[]).find(j => j.legs.every(l => !l.cancelled));
+    if (!ok){ box.innerHTML = '<div class="alt">No hay alternativa clara ahora mismo.</div>'; return; }
+    const t = (a,b) => hm(new Date(a || b));
+    const steps = ok.legs.filter(l => !(l.walking && l.origin && l.destination && l.origin.id === l.destination.id)).map(l => {
+      const from = esc(clean(l.origin && l.origin.name)), to = esc(clean(l.destination && l.destination.name));
+      return l.walking
+        ? `<li>${t(l.departure,l.plannedDeparture)} a pie → ${to}</li>`
+        : `<li><b>${esc(l.line && l.line.name)}</b> ${t(l.departure,l.plannedDeparture)} ${from} → ${to} (${t(l.arrival,l.plannedArrival)})</li>`;
+    }).join('');
+    const last = ok.legs[ok.legs.length-1];
+    box.innerHTML = `<div class="alt"><h2>Alternativa: llegas a ${esc(route.to.name)} a las ${t(last.arrival,last.plannedArrival)}</h2><ol>${steps}</ol></div>`;
+  }catch(e){ box.innerHTML = ''; }
 }
 
 function render(deps){
@@ -132,7 +168,7 @@ function render(deps){
     const arr = d.arrAt ? new Date(d.arrAt) : new Date(real.getTime() + route.ride * 60000);
     const arrTxt = (d.arrAt ? '' : '≈ ') + hm(arr);
     let state;
-    if (d.cancelled) state = '<span class="late">Cancelado</span>';
+    if (d.cancelled) state = `<span class="late">No para aquí</span>${why(d) ? `<br><span class="why">${esc(why(d))}</span>` : ''}`;
     else if (d.delay == null) state = 'sin datos en vivo';
     else if (delay > 0) state = `<span class="late">+${delay} min</span> · prog. ${hm(planned)}`;
     else state = '<span class="ontime">en hora</span>';
